@@ -73,6 +73,9 @@ import {
   COMPACT_INPUT_SCHEMA_PRESENTATION,
 } from "../contracts/mcpSchemaPresentation.js";
 import { errorMessage } from "../kernel/errorMessage.js";
+import type { RetainedUiCleanupReconciler } from "../ports/AnalysisProvider.js";
+import type { AnalysisError } from "../domain/analysisErrorBase.js";
+import type { Result } from "../domain/result.js";
 
 export interface CreateServerOptions extends CapabilityServiceOptions {
   readonly analysisSettings?: AnalysisSettings;
@@ -140,6 +143,18 @@ const scopedNoTargetRecovery = (
     ? SCOPED_NO_TARGET_RECOVERY
     : undefined;
 
+const retainedAdbUiCleanup = (
+  provider: object,
+):
+  | ((operation: string) => Promise<Result<null, AnalysisError>>)
+  | undefined => {
+  const candidate = provider as Partial<RetainedUiCleanupReconciler>;
+  const reconcile = candidate.reconcileRetainedUiCleanup;
+  return reconcile === undefined
+    ? undefined
+    : (operation) =>
+        reconcile.call(provider as RetainedUiCleanupReconciler, operation);
+};
 export const createServer = (
   source: ServerAnalysisSource,
   options: CreateServerOptions = {},
@@ -180,6 +195,16 @@ export const createServer = (
     settings: analysisSettings.read,
     options,
     host,
+    ...(session === undefined
+      ? {}
+      : {
+          onLateAdbUiEvidence: (
+            evidence: Parameters<typeof session.recordEvidence>[0],
+          ) => {
+            const recorded = session.recordEvidence(evidence);
+            if (!recorded.ok) throw recorded.error;
+          },
+        }),
   });
   const {
     evmInterface,
@@ -602,10 +627,14 @@ export const createServer = (
     },
     session: () => {
       if (session === undefined) return;
+      const reconcileRetainedAdbUi = retainedAdbUiCleanup(adbDevice);
       registerSessionTools(server, session, toolLogger, {
         environment,
         platform: host.platform,
         artifactResources,
+        ...(reconcileRetainedAdbUi === undefined
+          ? {}
+          : { reconcileRetainedAdbUi }),
         createArtifactPathInspection: capabilities.createArtifactPathInspection,
         ...(availability === undefined
           ? {}

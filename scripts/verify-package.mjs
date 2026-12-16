@@ -21,7 +21,11 @@ import { verifyManaged } from "./verify-package-managed.mjs";
 import { verifyUnknownProvider } from "./verify-package-unknown-provider.mjs";
 import { createPackageVerifierCommands } from "./lib/verify-package-commands.mjs";
 import { withVerifierCleanup } from "./lib/verifier-cleanup.mjs";
-import { completeVerifierRun, createVerifierRun } from "./lib/verifier-run.mjs";
+import {
+  assertVerifierCleanupComplete,
+  completeVerifierRun,
+  createVerifierRun,
+} from "./lib/verifier-run.mjs";
 import {
   createVerifiedPackageMetadata,
   retainVerifiedPackage,
@@ -84,11 +88,9 @@ await withVerifierCleanup(async () => {
     });
     await mkdir(retentionDirectory, { recursive: true });
     await unlink(join(retentionDirectory, "manifest.json")).catch((cause) => {
-      if (!(
-        cause instanceof Error &&
-        "code" in cause &&
-        cause.code === "ENOENT"
-      ))
+      if (
+        !(cause instanceof Error && "code" in cause && cause.code === "ENOENT")
+      )
         throw cause;
     });
   }
@@ -283,6 +285,9 @@ await withVerifierCleanup(async () => {
 const verifierLineage = await runStage("verifier lineage", () =>
   completeVerifierRun(verifierRun),
 );
+
+if (process.platform !== "win32")
+  assertVerifierCleanupComplete(verifierLineage.process_lineage);
 if (retainedPackage !== undefined)
   await writeVerifiedPackageManifest(
     retainedPackage.directory,

@@ -103,7 +103,14 @@ export const UNIT_LAYERS = Object.freeze(
   ]),
 );
 
-export const LAYER_EXCEPTIONS = Object.freeze([]);
+export const LAYER_EXCEPTIONS = Object.freeze([
+  {
+    file: "src/adb/AdbUiRunner.ts",
+    target: "src/composition/resolveWindowsProviderExecutable.ts",
+    reason:
+      "ADB UI launch selection reuses the shared Windows executable resolver owned by composition",
+  },
+]);
 
 const sourcePath = (path) => path.replace(/\.js$/u, ".ts");
 export const isLayerException = (file, target) =>
