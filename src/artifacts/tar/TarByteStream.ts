@@ -60,6 +60,8 @@ export class PlainTarStream implements TarByteStream {
   constructor(
     private readonly handle: Pick<FileHandle, "read">,
     private readonly size: number,
+    private readonly start = 0,
+    private readonly trailingCarrier?: TrailingCarrierBytes,
   ) {}
 
   get position(): number {
@@ -88,7 +90,7 @@ export class PlainTarStream implements TarByteStream {
     const bytes = await readArtifactFileBytes(
       "tar",
       this.handle,
-      this.#position,
+      this.start + this.#position,
       adjacent
         ? Math.min(
             (this.#headers?.length ?? TAR_BLOCK_BYTES) * 2,
@@ -96,7 +98,7 @@ export class PlainTarStream implements TarByteStream {
             this.size - this.#position,
           )
         : available,
-      this.size,
+      this.start + this.size,
       signal,
     );
     this.#readEnd = this.#position + bytes.length;
@@ -117,7 +119,9 @@ export class PlainTarStream implements TarByteStream {
   }
 
   trailingCarrierNonZero(): Promise<TrailingCarrierBytes> {
-    return Promise.resolve({ offset: this.#position, nonZeroBytes: 0 });
+    return Promise.resolve(
+      this.trailingCarrier ?? { offset: this.#position, nonZeroBytes: 0 },
+    );
   }
 
   close(): void {
@@ -185,6 +189,7 @@ export class GzipTarStream implements TarByteStream {
     handle: Pick<FileHandle, "read">,
     size: number,
     private readonly charge: (bytes: number) => void,
+    private readonly start = 0,
   ) {
     this.#handle = handle;
     this.#size = size;
@@ -242,9 +247,9 @@ export class GzipTarStream implements TarByteStream {
     this.#window = await readArtifactFileBytes(
       "tar",
       this.#handle,
-      offset,
+      this.start + offset,
       Math.max(wanted, Math.min(SCAN_CHUNK_BYTES, this.#size - offset)),
-      this.#size,
+      this.start + this.#size,
       this.#closeSignal.signal,
     );
     this.#windowStart = offset;
@@ -392,7 +397,6 @@ export class GzipTarStream implements TarByteStream {
     signal?: AbortSignal,
   ): Promise<TrailingCarrierBytes> {
     const offset = this.#consumedCarrierBytes;
-    if (offset >= this.#size) return { offset, nonZeroBytes: 0 };
     let nonZeroBytes = 0;
     for (let position = offset, chunks = 0; position < this.#size; chunks++) {
       if (chunks % 64 === 63) await setImmediate();
@@ -400,16 +404,16 @@ export class GzipTarStream implements TarByteStream {
       const chunk = await readArtifactFileBytes(
         "tar",
         this.#handle,
-        position,
+        this.start + position,
         Math.min(SCAN_CHUNK_BYTES, this.#size - position),
-        this.#size,
+        this.start + this.#size,
         signal,
       );
       if (chunk.length === 0) break;
       nonZeroBytes += countNonZeroBytes(chunk);
       position += chunk.length;
     }
-    return { offset, nonZeroBytes };
+    return { offset: this.start + offset, nonZeroBytes };
   }
 
   close(): void {

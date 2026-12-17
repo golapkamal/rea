@@ -287,6 +287,7 @@ export interface ArtifactReader {
     | "auditd-log"
     | "kubernetes-audit-log"
     | "pkg"
+    | "deb"
     | "file";
   entries(
     signal?: AbortSignal,
