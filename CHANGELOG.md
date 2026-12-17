@@ -746,6 +746,8 @@
 
 - Report partial coverage when an EVTX chunk contains unread bytes before its free-space offset, while keeping the validated events. [#19385](https://github.com/morluto/rea/issues/19385). Thanks @PCTEJA.
 
+- Explain which linked Evidence records are missing from a one-shot CLI result and let callers reuse that result as an Evidence input. [#19324](https://github.com/morluto/rea/pull/19324). Thanks @StrikeRougeAgent.
+
 - Format only the reported EVTX record IDs and timestamps while keeping full-log validation and chunk facts.
 
 - Report UnityFS inventory coverage as unknown when bundle bytes are unaccounted for, while keeping readable members available. [#19834](https://github.com/morluto/rea/pull/19834). Thanks @PCTEJA.
