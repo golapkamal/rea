@@ -1132,6 +1132,8 @@
 
 - Keep JavaScript member-mutation analysis working when a stored value has many possible sources. [#20033](https://github.com/morluto/rea/pull/20033). Thanks @ShuaixinHuang01.
 
+- Attribute UniFFI metadata to the crate named by its scaffolding, while preserving namespace-scoped metadata from older libraries. [#19760](https://github.com/morluto/rea/pull/19760). Thanks @mvanhorn.
+
 - Pull the Ubuntu and Debian recorded-crash CI job images from Google's Docker Hub mirror. [#20422](https://github.com/morluto/rea/issues/20422).
 
 ## [7.1.0](https://github.com/morluto/rea/compare/rea-agents-7.0.0...rea-agents-7.1.0) (2026-12-09)
