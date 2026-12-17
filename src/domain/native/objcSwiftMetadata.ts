@@ -211,29 +211,47 @@ const parseObjcMethodSymbol = (symbol: string) => {
 };
 
 export const projectObjcClassMethods = (
-  implementations: readonly ObjcDispatchImplementation[],
+  implementations: Iterable<ObjcDispatchImplementation>,
+  admit?: (selector: string) => boolean,
 ): ObjcMethod[] => {
-  const methods = new Map<string, ObjcMethod>();
+  const methods: ObjcMethod[] = [];
+  const bySelector = new Map<
+    string,
+    Map<ObjcMethod["method_type"], ObjcMethod>
+  >();
+  let admissionOpen = true;
   for (const implementation of implementations) {
-    const key = compositeKey([
-      implementation.selector,
-      implementation.method_type,
-    ]);
-    const address = parseMetadataAddress(implementation.implementation_address);
-    const previous = methods.get(key);
+    let kinds = bySelector.get(implementation.selector);
+    const previous = kinds?.get(implementation.method_type);
     if (previous !== undefined) {
-      if (previous.address !== address) previous.address = null;
+      if (
+        previous.address !==
+        parseMetadataAddress(implementation.implementation_address)
+      )
+        previous.address = null;
       continue;
     }
-    methods.set(key, {
+    if (!admissionOpen) continue;
+    if (admit !== undefined && !admit(implementation.selector)) {
+      // Remaining flat rows can still contradict a retained method.
+      admissionOpen = false;
+      continue;
+    }
+    if (kinds === undefined) {
+      kinds = new Map();
+      bySelector.set(implementation.selector, kinds);
+    }
+    const method = {
       selector: implementation.selector,
       method_type: implementation.method_type,
-      address,
+      address: parseMetadataAddress(implementation.implementation_address),
       is_required: null,
       is_optional: null,
-    });
+    };
+    kinds.set(implementation.method_type, method);
+    methods.push(method);
   }
-  return [...methods.values()];
+  return methods;
 };
 
 export const objcCategorySchema = z.strictObject({
@@ -384,6 +402,15 @@ export const dbSaveResultSchema = z.strictObject({
 
 export const objcSwiftMetadataSchema = z.strictObject({
   objc_classes: z.array(objcClassSchema).default([]),
+  objc_class_list_entries: z
+    .array(
+      z.strictObject({
+        name: z.string().min(1),
+        file_declared_address: z.string().min(1),
+      }),
+    )
+    .optional(),
+  objc_class_list_slots: z.int().nonnegative().optional(),
   objc_protocols: z.array(objcProtocolSchema).default([]),
   objc_categories: z.array(objcCategorySchema).default([]),
   swift_decls: z.array(swiftDeclSchema).default([]),
@@ -413,6 +440,12 @@ export const MAX_DISPATCH_METADATA_RECORDS = 20_000;
 export const DEFAULT_DISPATCH_METADATA_RECORDS = 5_000;
 
 export const nativeDispatchMetadataInputSchema = z.strictObject({
+  objc_class_identities_only: z
+    .boolean()
+    .optional()
+    .describe(
+      "Read only class-list names and file-declared addresses, plus requested import bindings. max_records bounds list slots; member and Swift inventories are unexamined.",
+    ),
   max_records: z
     .number()
     .int()
@@ -475,6 +508,7 @@ export const nativeDispatchMetadataResultSchema = z.strictObject({
 export const inspectNativeDispatchMetadata = (
   names: readonly { readonly address: string; readonly name: string }[],
   maxRecords: number,
+  classIdentitiesOnly = false,
 ): ObjcSwiftMetadata => {
   const symbolEvidence = (
     entry: (typeof names)[number],
@@ -498,11 +532,12 @@ export const inspectNativeDispatchMetadata = (
 
   const examinedNames = names.slice(0, maxRecords);
   for (const entry of examinedNames) {
+    const classSymbol = objcClassSymbol(entry.name);
+    if (classSymbol !== undefined) classNames.add(classSymbol.name);
+    if (classIdentitiesOnly) continue;
     const parsedAddress = nativeAddressInputSchema.safeParse(entry.address);
     const address = parsedAddress.success ? parsedAddress.data : null;
     const sourceAddress = parsedAddress.success ? entry.address : null;
-    const classSymbol = objcClassSymbol(entry.name);
-    if (classSymbol !== undefined) classNames.add(classSymbol.name);
 
     const method = parseObjcMethodSymbol(entry.name);
     if (method !== undefined) {
@@ -568,6 +603,32 @@ export const inspectNativeDispatchMetadata = (
     ivar_count: null,
     instance_size: null,
   }));
+  const classSymbolCoverage = {
+    facet: "objc_class_symbols",
+    status: "partial",
+    reason:
+      names.length > examinedNames.length
+        ? "record_limit_reached_and_symbol_names_are_not_runtime_class_metadata"
+        : "symbol_names_do_not_recover_all_runtime_class_metadata",
+    examined: examinedNames.length,
+    decoded: classes.length,
+  } as const;
+  if (classIdentitiesOnly)
+    return objcSwiftMetadataSchema.parse({
+      db_save_result: null,
+      objc_classes: classes,
+      coverage: [
+        classSymbolCoverage,
+        {
+          facet: "objc_class_list",
+          status: "unsupported",
+          reason:
+            "The provider name inventory cannot read file class-list slots.",
+          examined: 0,
+          decoded: 0,
+        },
+      ],
+    });
   const decodedImplementations = [...implementations.values()]
     .map((implementation) => ({
       implementation,
@@ -590,16 +651,7 @@ export const inspectNativeDispatchMetadata = (
     objc_dispatch_implementations: decodedImplementations,
     swift_symbols: swiftSymbols,
     coverage: [
-      {
-        facet: "objc_class_symbols",
-        status: "partial",
-        reason:
-          names.length > examinedNames.length
-            ? "record_limit_reached_and_symbol_names_are_not_runtime_class_metadata"
-            : "symbol_names_do_not_recover_all_runtime_class_metadata",
-        examined: examinedNames.length,
-        decoded: classes.length,
-      },
+      classSymbolCoverage,
       {
         facet: "objc_dispatch_implementations",
         status: decodedImplementations.length > 0 ? "partial" : "unsupported",

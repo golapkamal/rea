@@ -1,4 +1,8 @@
 import { decodeStrictUtf8 } from "../domain/strictUtf8.js";
+import { createAppleMetadataStringBudget } from "./AppleMetadataStringBudget.js";
+import { ownedJsonValueSchema } from "../domain/jsonValue.js";
+import { jsonValueByteLength } from "../domain/jsonValueByteLength.js";
+import { NATIVE_COMMAND_OUTPUT_BUDGET_BYTES } from "../domain/native/nativeCommandOutput.js";
 import {
   readerIntegrityFailure,
   artifactFileCancellationError,
@@ -48,6 +52,8 @@ import { NATIVE_MACOS_PROVIDER_IDENTITY as IDENTITY } from "./NativeMacosProvide
 import { readBoundedFileBytes } from "../process/BoundedFileBytes.js";
 import { EvidenceIntegrityError } from "../domain/evidenceErrors.js";
 import {
+  appleMetadataOutputExhausted,
+  createAppleDiagnosticBudget,
   pushDispatchCoverage,
   type DispatchCoverageInput,
 } from "./AppleDispatchCoverage.js";
@@ -62,6 +68,7 @@ import {
   selectMachoSlice,
   type AdmittedMachoSlice,
 } from "../domain/apple/machoSliceSelection.js";
+import { readObjcClassIdentities } from "./AppleObjcClassIdentities.js";
 import { decodeObjcDispatchFacets } from "./AppleObjcDispatchFacets.js";
 import {
   createSwiftRelativeReader,
@@ -135,6 +142,7 @@ export function* decodeAppleDispatchMetadataSteps(
   objcClassImportAddresses?: readonly string[],
   objcClassImportAddressesComplete?: boolean,
   admittedSlice?: AdmittedMachoSlice,
+  classIdentitiesOnly = false,
 ): Generator<void, ObjcSwiftMetadata, void> {
   const selected = selectMachoSlice(bytes, {
     mode: "admitted",
@@ -208,6 +216,40 @@ export function* decodeAppleDispatchMetadataSteps(
       artifact_sha256: provenance.sha256,
     },
   ];
+  const makeResult = () =>
+    objcSwiftMetadataSchema.parse({
+      db_save_result: null,
+      target_selection: {
+        kind: "macho-selected-image-v1",
+        container: layout.selectedImage.container,
+        offset: layout.selectedImage.offset,
+        byte_length: layout.selectedImage.byteLength,
+        cpu_type: layout.selectedImage.cpuType,
+        cpu_subtype: layout.selectedImage.cpuSubtype,
+        container_table_sha256: layout.selectedImage.containerTableSha256,
+      },
+      ...(objcClassImportAddresses === undefined
+        ? {}
+        : {
+            objc_class_import_bindings: objcClassImports.bindings,
+            objc_class_import_binding_coverage: {
+              facet: "objc_class_import_bindings",
+              ...objcClassImports.coverage,
+            },
+          }),
+    });
+  if (classIdentitiesOnly) {
+    const strings = createAppleMetadataStringBudget(layout);
+    const result = makeResult();
+    yield* readObjcClassIdentities(
+      sections,
+      decodePointer,
+      strings.read,
+      maxRecords,
+      result,
+    );
+    return finishMetadata(result, strings.partialCoverage());
+  }
   const textAllowance = longStringAllowance(maxRecords);
   const decodeFacets = (
     withholdLongStrings: boolean,
@@ -255,27 +297,7 @@ export function* decodeAppleDispatchMetadataSteps(
       }
       return value;
     };
-    const result = objcSwiftMetadataSchema.parse({
-      db_save_result: null,
-      target_selection: {
-        kind: "macho-selected-image-v1",
-        container: layout.selectedImage.container,
-        offset: layout.selectedImage.offset,
-        byte_length: layout.selectedImage.byteLength,
-        cpu_type: layout.selectedImage.cpuType,
-        cpu_subtype: layout.selectedImage.cpuSubtype,
-        container_table_sha256: layout.selectedImage.containerTableSha256,
-      },
-      ...(objcClassImportAddresses === undefined
-        ? {}
-        : {
-            objc_class_import_bindings: objcClassImports.bindings,
-            objc_class_import_binding_coverage: {
-              facet: "objc_class_import_bindings",
-              ...objcClassImports.coverage,
-            },
-          }),
-    });
+    const result = makeResult();
     let records = 0;
     const budget: DispatchRecordBudget = {
       truncated: false,
@@ -305,13 +327,15 @@ export function* decodeAppleDispatchMetadataSteps(
       evidence,
       offset,
     };
+    const diagnostic = createAppleDiagnosticBudget();
+    const failures: string[] = [];
     const {
-      failures,
       categoryIssues,
       examined,
       categoriesExamined,
       objcListScanTruncated,
       objcClassListScanTruncated,
+      classList,
     } = decodeObjcDispatchFacets({
       sections,
       segments,
@@ -319,6 +343,9 @@ export function* decodeAppleDispatchMetadataSteps(
       budget,
       maxListSlots: maxRecords,
       result,
+      failure: (...parts) => {
+        failures.push(diagnostic(...parts));
+      },
     });
     const swiftRelative = createSwiftRelativeReader({
       readers,
@@ -395,12 +422,14 @@ export function* decodeAppleDispatchMetadataSteps(
     });
     return {
       result,
+      diagnostic,
       failures,
       categoryIssues,
       examined,
       categoriesExamined,
       objcListScanTruncated,
       objcClassListScanTruncated,
+      classList,
       truncated: budget.truncated,
       declarations,
       vtables: vtables.facts(),
@@ -418,11 +447,42 @@ export function* decodeAppleDispatchMetadataSteps(
   const decoded = decodeFacets(false);
   if (withinAllowance(decoded)) {
     pushDispatchCoverage({ ...decoded, fixups });
-    if (withinAllowance(decoded.result)) return decoded.result;
+    if (withinAllowance(decoded.result))
+      return finishMetadata(decoded.result, undefined);
   }
   const withheld = decodeFacets(true);
   pushDispatchCoverage({ ...withheld, fixups });
-  return withheld.result;
+  return finishMetadata(withheld.result, undefined);
+}
+
+function finishMetadata(
+  result: ObjcSwiftMetadata,
+  stringCoverage: ReturnType<
+    ReturnType<typeof createAppleMetadataStringBudget>["partialCoverage"]
+  >,
+): ObjcSwiftMetadata {
+  if (stringCoverage !== undefined) {
+    result.coverage.push(stringCoverage);
+    const classList = result.coverage.find(
+      (item) => item.facet === "objc_class_list",
+    );
+    if (
+      result.objc_class_list_entries !== undefined &&
+      classList?.status === "partial"
+    ) {
+      classList.reason += "; see metadata_string_budget";
+    }
+  }
+  // Report arrays can re-use decoded values in multiple fields. Check their
+  // actual aggregate JSON size before admitting the report to the provider.
+  if (
+    jsonValueByteLength(
+      ownedJsonValueSchema.parse(result),
+      NATIVE_COMMAND_OUTPUT_BUDGET_BYTES,
+    ) > NATIVE_COMMAND_OUTPUT_BUDGET_BYTES
+  )
+    throw appleMetadataOutputExhausted();
+  return result;
 }
 
 const OPERATION = "inspect_native_dispatch_metadata";
@@ -482,6 +542,7 @@ const inputBudgetExceeded = (
 };
 
 export interface AppleDispatchMetadataOptions {
+  readonly classIdentitiesOnly?: boolean | undefined;
   readonly signal?: AbortSignal | undefined;
   readonly objcClassImportAddresses?: readonly string[] | undefined;
   readonly objcClassImportAddressesComplete?: boolean | undefined;
@@ -539,6 +600,7 @@ export const inspectAppleDispatchMetadata = async (
     options.objcClassImportAddresses,
     options.objcClassImportAddressesComplete,
     target.format === "mach-o-universal" ? target.universalSlice : undefined,
+    options.classIdentitiesOnly,
   );
   let next = steps.next();
   while (!next.done) {

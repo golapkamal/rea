@@ -1402,8 +1402,8 @@ it.each([6, 7, 8])("keeps reader revision %i as history", (revision) => {
     },
   );
   const currentProfile = APPLE_DISPATCH_METADATA_ANALYSIS_PROFILE;
-  expect(currentProfile.provider.version).toBe("apple-metadata-reader-9");
-  expect(currentProfile.parameters.revision).toBe(9);
+  expect(currentProfile.provider.version).toBe("apple-metadata-reader-11");
+  expect(currentProfile.parameters.revision).toBe(11);
   expect(currentProfile.digest).not.toBe(oldProfile.digest);
   const oldResult = {
     adopted_protocols: ["AdoptedQ"],
